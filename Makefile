@@ -12,10 +12,13 @@ run = docker run --rm -v "$(CURDIR)":/work -w /work \
 	-e FOUNDRY_PROFILE $(FOUNDRY_IMAGE) "$(1)"
 endif
 
-.PHONY: check fmt fmt-check build test
+# Fuzz and invariant tests are left out of the snapshot: their gas varies with the random inputs.
+SNAPSHOT_FLAGS := --no-match-test '^(testFuzz|invariant)'
 
-## check: everything CI runs (format check, build, tests)
-check: fmt-check build test
+.PHONY: check fmt fmt-check build test snapshot snapshot-check
+
+## check: format check, build, tests, gas snapshot
+check: fmt-check build test snapshot-check
 
 fmt:
 	$(call run,forge fmt)
@@ -28,3 +31,10 @@ build:
 
 test:
 	$(call run,forge test -vvv)
+
+## snapshot: rewrite .gas-snapshot after an intended gas change
+snapshot:
+	$(call run,forge snapshot $(SNAPSHOT_FLAGS))
+
+snapshot-check:
+	$(call run,forge snapshot $(SNAPSHOT_FLAGS) --check)
