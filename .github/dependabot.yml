@@ -8,11 +8,22 @@ updates:
     directory: /web
     schedule:
       interval: weekly
+    ignore:
+      # The Node types follow the Node major in web/.nvmrc, which is moved by hand.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
   # The base images of web/Dockerfile.
   - package-ecosystem: docker
     directory: /web
     schedule:
       interval: weekly
+    ignore:
+      # The Node major is the one in web/.nvmrc and is moved by hand.
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
+      # nginx stays on its stable line (even minor): a minor bump is the mainline.
+      - dependency-name: "nginx/nginx-unprivileged"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   # The submodules under lib/ are not listed: Dependabot moves a submodule to the tip
   # of its default branch, which for the libraries here is unreleased code. They stay
   # pinned to release tags and are bumped by hand.
