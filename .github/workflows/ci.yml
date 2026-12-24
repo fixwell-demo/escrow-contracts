@@ -67,8 +67,15 @@ jobs:
           version: v1.11.0
 
       - name: Install Slither
-        run: pipx install slither-analyzer==0.11.6
+        run: |
+          python3 -m venv "$RUNNER_TEMP/slither"
+          "$RUNNER_TEMP/slither/bin/pip" install --quiet -r .github/slither-requirements.txt
 
       # Fails on findings of medium severity or higher in src/.
+      # Slither does not trace calls made through OpenZeppelin's Address and SafeERC20
+      # (inline assembly), so it reports no reentrancy for this contract either way:
+      # the reentrancy tests are what cover that.
       - name: Run Slither
-        run: slither . --config-file slither.config.json --fail-medium
+        run: |
+          "$RUNNER_TEMP/slither/bin/slither" --version
+          "$RUNNER_TEMP/slither/bin/slither" . --config-file slither.config.json --fail-medium
