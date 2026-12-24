@@ -1,5 +1,6 @@
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
-  test: { include: ['src/**/*.test.ts'], environment: 'node' },
+  // nginx/: the image's start script, run with the local sh.
+  test: { include: ['src/**/*.test.ts', 'nginx/**/*.test.ts'], environment: 'node' },
 });
