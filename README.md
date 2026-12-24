@@ -14,7 +14,7 @@ and all data is made up.
 - **Solidity** escrow `JobEscrow`: a customer deposit is held for a job and released to the contractor when the job is confirmed, refunded after a deadline, or split by an arbiter after a dispute. Accepts ETH and one ERC-20 token.
 - **Foundry** unit, fuzz, reentrancy and invariant tests
 - Scripted deployment with a local end-to-end smoke test. The testnet deployment and its verified source are planned
-- A small front end to walk through deposit → confirm → release (planned)
+- A web front end in `web/` (Vite, TypeScript, React, wagmi, viem). Without a wallet it lists the escrows and their history. With a browser wallet it walks through deposit, confirm, release and withdraw, plus refund, dispute and the arbiter's split. `make demo` runs it against a local chain. It is not deployed to a public address yet
 
 ## Demonstrated features
 
@@ -229,6 +229,165 @@ Status: the contracts are not deployed to Sepolia yet, and Etherscan verificatio
 been run. The three targets have only been run against local Anvil nodes that report
 Sepolia's chain id, where the verification step cannot reach Etherscan.
 
+## Front end
+
+`web/` is a single page for `JobEscrow`. `web/README.md` lists its scripts.
+
+Without a wallet the page is read-only. It lists the escrows, newest first, with state,
+amount, parties, deadline and job reference, and shows the history of an escrow from the
+contract's events. It reads the chain through one JSON-RPC endpoint.
+
+With a browser wallet (an extension that injects itself into the page) it can also send
+transactions:
+
+- create an escrow in ETH or in fUSD, with the token approval as a separate step
+- confirm work, release the payment, refund from the deadline on, open a dispute
+- resolve a dispute as an arbiter, with the contractor's share in basis points
+- withdraw a credited balance, and mint test fUSD
+
+A wallet on another network is asked to switch before it can act. The page states that it
+is testnet only. An escrow's history is read in ranges of 2,000 blocks, newest first, and
+refreshes periodically. Account data, "Load more" and chain time each show their own loading,
+error and retry state. Form fields have labels and linked hints, focus moves after an
+action, and full addresses can be reached and copied from the keyboard.
+
+Testing so far is against local Anvil nodes with an injected test wallet. A real wallet
+extension and Sepolia have not been tested, and the page is not deployed anywhere yet.
+
+### Runtime configuration
+
+The page fetches `/config.json` when it starts, so one build serves any network.
+
+| Field | Meaning |
+|---|---|
+| `chainId` | `31337` (Anvil) or `11155111` (Sepolia). Anything else is rejected |
+| `chainName` | Name shown on the page |
+| `rpcUrl` | JSON-RPC endpoint used for reading. It is public: never a URL that carries a secret key |
+| `escrow`, `token` | The two contract addresses |
+| `deployBlock` | Block the history is read from (`blockNumber` in `deployments/<chainId>.json`) |
+| `explorerUrl` | Block explorer base URL, or `""` for no links |
+
+The committed `web/public/config.json` has no addresses. With it, or with a missing or
+invalid file, the page shows a "not connected to a deployment yet" screen.
+
+### Local demo
+
+```sh
+make demo
+```
+
+This is `docker compose up --build` and needs only Docker. When the `web` service is up,
+open <http://127.0.0.1:8080>. `compose.yml` starts three services:
+
+- `chain`: an Anvil node with chain id 31337, published on `127.0.0.1:8545` only.
+- `setup`: runs `script/local-demo.sh` once. It deploys and records with
+  `script/Deploy.s.sol` from one of the node's unlocked accounts, seeds six escrows and
+  writes the page's `config.json` into a volume. No key is involved.
+- `web`: the front-end image, published on `127.0.0.1:8080` only.
+
+| Escrow | State | Amount | Job reference |
+|---|---|---|---|
+| 1 | Funded | 1.5 ETH | JOB-1001 |
+| 2 | Released, not withdrawn yet | 250 fUSD | JOB-1002 |
+| 3 | Resolved 60/40 by the arbiter | 2 ETH | JOB-1003 |
+| 4 | Refunded after its deadline | 100 fUSD | JOB-1004 |
+| 5 | Confirmed | 0.75 ETH | JOB-1005 |
+| 6 | Disputed | 400 fUSD | JOB-1006 |
+
+Nothing is kept. The chain lives in the node's memory, so stopping and starting the stack
+gives a new chain that is deployed and seeded again. `make demo-down` removes the
+containers and volumes. The setup works on a copy of the sources inside its container: it
+writes nothing in the working tree and can run next to `make smoke` or `make check`.
+If port 8080 or 8545 is taken, set `DEMO_WEB_PORT` or `DEMO_RPC_PORT`.
+
+To send transactions on the local chain, add it to a browser wallet as a network with RPC
+URL `http://127.0.0.1:8545` and chain id 31337, and import one of the accounts that Anvil
+prints when it starts:
+
+```sh
+docker compose logs chain
+```
+
+These are Anvil's public development accounts, the same on every Anvil node. Use them on
+the local chain only and never send real funds to them. Account 1 in that list is the
+customer of the seeded escrows, account 2 the contractor, account 3 the arbiter and
+account 0 the admin. After the stack has been restarted the chain is new, so clear the
+account's transaction history in the wallet, which still remembers the old nonces.
+
+### Front-end tests
+
+| Where | Kind | What it covers | Count |
+|---|---|---|---|
+| `web/src/lib/*.test.ts` | unit (Vitest) | Config parsing, amounts, deadlines, job references, the arbiter's split, error messages, history, transaction state and which actions an account may take | 394 in 9 files |
+| `web/e2e/config.spec.ts` | end-to-end (Playwright) | The not-connected screen for the committed, a missing and an unreadable `config.json` | 3 |
+| `web/e2e/flows.spec.ts` | end-to-end (Playwright) | Deposit to withdrawal in ETH, a disputed fUSD escrow split by an arbiter, a refund only at the deadline, a wallet on another network, a declined wallet prompt and a declined network switch, adding an unknown network, an unreadable receipt keeping the action locked, a mined revert naming its reason, a fast browser clock not lengthening the deadline, unreadable account values not shown as answers, invalid input | 12 |
+| `web/e2e/read-only.spec.ts` | end-to-end (Playwright) | The list and a history without a wallet, the history when it cannot be read, an old history read in bounded ranges, the list when chain time cannot be read, loading more pages and keeping what is loaded when that fails, copying a full address from the keyboard | 6 |
+
+There are 21 end-to-end tests, each run in Chromium at 1280x800 and at 375x812, so 42 runs.
+The harness starts its own Anvil node, deploys from the Foundry artifacts and seeds four
+escrows. The page under test is the production build, served with the content security
+policy below. The wallet is a small EIP-1193 provider that uses the node's unlocked
+accounts, so no key is involved. A test fails on a console error or on a request to any
+origin other than the page and the node.
+
+```sh
+make web-check   # lint, typecheck, unit tests, ABI check, build
+make web-e2e     # Playwright
+```
+
+Both need Node 22, and build the contracts first: the ABI check compares `web/src/abi/`
+with the Foundry artifacts, and the end-to-end harness deploys from them.
+
+### Image
+
+`web/Dockerfile` builds the page with Node 22 and serves it with
+`nginx/nginx-unprivileged`. The ABI modules are committed, so the image build needs no
+Foundry. The container runs as uid 101, listens on 8080, has a health check, and works on
+a read-only root file system with a tmpfs on `/tmp`.
+
+- `/config.json` is the file at `/config/config.json`, served with `Cache-Control: no-store`.
+  The image holds the committed not-deployed file. Mount another one there to point the
+  page at a deployment.
+- Files under `/assets/` are named by a hash of their content and are cached as immutable
+  for a year. The page itself is `no-cache`.
+- An unknown path returns the page. A missing file returns 404. Directories are not listed.
+
+Every response, error responses included, carries these headers:
+
+| Header | Value |
+|---|---|
+| `Content-Security-Policy` | `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' <RPC origin>; frame-ancestors 'none'; base-uri 'self'; form-action 'self'` |
+| `X-Robots-Tag` | `noindex, nofollow, noarchive` |
+| `X-Content-Type-Options` | `nosniff` |
+| `Referrer-Policy` | `no-referrer` |
+| `Permissions-Policy` | `camera=(), microphone=(), geolocation=(), payment=()` |
+| `Cross-Origin-Opener-Policy` | `same-origin` |
+
+The RPC origin comes from the `RPC_ORIGIN` environment variable and must be the origin of
+`rpcUrl` in `config.json`. The container refuses to start, with a log line that names the
+variable, unless the value is a bare http or https origin: no path, no credentials, no
+blank and no semicolon, so a value cannot add directives to the policy.
+`Strict-Transport-Security` is left to the proxy that terminates TLS.
+
+```sh
+docker build -t escrow-contracts-web web
+sh web/scripts/smoke-image.sh escrow-contracts-web
+```
+
+The smoke script runs the image read-only and without capabilities, checks the status
+codes, the cache rules and the headers above, and checks that 14 values of `RPC_ORIGIN`
+that are not a bare origin stop the container. It prints `IMAGE SMOKE OK`.
+
+### Server
+
+`deploy/compose.yml` runs the published image
+(`ghcr.io/fixwell-demo/escrow-contracts-web`) behind a reverse proxy for
+`chain.fixwelldemo.com`, with the same hardening, `config.json` mounted read-only and the
+RPC origin from an environment file on the server. `deploy/README.md` has the steps.
+
+Status: not deployed. No server runs this page yet, and there is no Sepolia deployment
+for it to show.
+
 ## Running it locally
 
 Clone with the library submodules:
@@ -258,6 +417,12 @@ Other targets:
 - `make snapshot`: rewrite `.gas-snapshot` after an intended gas change
 - `make snapshot-check`: fail if `.gas-snapshot` differs from the current gas use
 - `make smoke`: deploy to a local Anvil node and walk the escrow paths (see [Deploying](#deploying))
+- `make web-check`: front end lint, typecheck, unit tests, ABI check and build (needs Node 22)
+- `make web-e2e`: front end Playwright tests (needs Node 22)
+- `make demo`: the whole demo in Docker (see [Local demo](#local-demo))
+- `make demo-down`: stop the demo and remove its containers and volumes
+
+`make check` does not include the front-end targets.
 
 The gas snapshot covers unit tests only, because fuzz and invariant gas varies with the
 random inputs. Slither runs in CI only; there is no local target for it. Its
@@ -268,7 +433,8 @@ helpers, which use inline assembly, so it cannot report reentrancy in this contr
 The reentrancy tests cover that, not the static analysis.
 
 The Makefile uses a local Foundry install if `forge` is on the PATH. Otherwise it runs
-the pinned Foundry Docker image, so only Docker is needed.
+the pinned Foundry Docker image, so only Docker is needed for the contracts. The front-end
+targets run on the local Node.
 
 ## Toolchain
 
@@ -279,11 +445,25 @@ the pinned Foundry Docker image, so only Docker is needed.
 | OpenZeppelin Contracts | v5.7.0 (`lib/openzeppelin-contracts`) |
 | forge-std | v1.18.0 (`lib/forge-std`) |
 | Slither (CI only) | 0.11.6 |
+| Node | 22 |
+| TypeScript | 7.1 |
+| React | 19.3 |
+| Vite | 8.4 |
+| wagmi | 3.7 |
+| viem | 2.58 |
+| TanStack Query | 5.108 |
+| ESLint | 10.17 |
+| Vitest | 5.1 |
+| Playwright | 1.66 |
+| nginx (`nginx/nginx-unprivileged`) | 1.30.9 |
 
 Solidity is pinned to 0.8.39 rather than 0.9.0 because OpenZeppelin Contracts 5.7 declares
 `^0.8.20`, so it does not compile with 0.9 yet.
 
 Libraries are git submodules under `lib/`, and the remappings are set in `foundry.toml`.
+The front-end versions are the ranges in `web/package.json`, pinned by
+`web/package-lock.json`. The two base images in `web/Dockerfile` are pinned by tag and
+digest.
 
 ## Layout
 
@@ -295,17 +475,36 @@ Libraries are git submodules under `lib/`, and the remappings are set in `foundr
   - `Deploy.s.sol`: the deployment script. `run()` deploys the token and the escrow, and `record()` writes the record from the mined receipts
   - `deploy-sepolia.sh`: the Sepolia targets (deploy, resume, verify), with their checks
   - `smoke-anvil.sh`: the end-to-end smoke test on a local Anvil node
+  - `local-demo.sh`: deploys to a running local node, seeds six escrows and writes the front end's `config.json`. Run by `compose.yml`
 - `deployments/`: one JSON record per deployed chain, named by chain id. `31337.json` (local) is gitignored
 - `lib/`: pinned dependencies (git submodules)
 - `.gas-snapshot`: the expected gas of the unit tests, checked by `make snapshot-check`
 - `slither.config.json`: Slither settings, which exclude `lib/` and `test/`
-- `.github/workflows/ci.yml`: CI, with two jobs on every pull request and on pushes to `main`: format check, build, tests, gas snapshot check and the smoke test on a local Anvil node; and Slither static analysis, which fails on findings of medium severity or higher in `src/`
+- `web/`: the front end
+  - `src/`: the page. `src/lib/` holds the rules with their unit tests, `src/abi/` the ABI modules generated from the Foundry artifacts
+  - `e2e/`: the Playwright tests and their harness
+  - `public/config.json`: the committed not-deployed configuration
+  - `Dockerfile`, `nginx/`: the image, its nginx configuration and the check of `RPC_ORIGIN`
+  - `scripts/`: `generate-abi.mjs` and `smoke-image.sh`
+- `compose.yml`: the local demo (chain, setup, web)
+- `deploy/`: the server's Compose file, an example `config.json` for Sepolia and the steps. Not deployed
+- `.github/workflows/ci.yml`: CI. Three jobs run on every pull request and on pushes to `main`:
+  - format check, build, tests, gas snapshot check and the smoke test on a local Anvil node
+  - Slither static analysis, which fails on findings of medium severity or higher in `src/`
+  - the front end: lint, typecheck, unit tests, ABI check, build, `npm audit`, the Playwright tests, then the image build and its smoke test
+
+  A fourth job runs on pushes to `main` only, after the other three pass: it builds the image, runs the smoke test on it and pushes it to `ghcr.io/fixwell-demo/escrow-contracts-web`, tagged with the commit SHA and `latest`
+- `.github/dependabot.yml`: weekly updates for the GitHub Actions, the npm packages in `web/` and the base images of `web/Dockerfile`
 
 ## Configuration
 
 Settings come from environment variables. The deployment variables are listed in the
 table under [Sepolia testnet](#sepolia-testnet). Copy `.env.example` to `.env` and fill it
 in. No secret is stored in this repository.
+
+The front end has no secrets. It reads `config.json` at run time (see
+[Runtime configuration](#runtime-configuration)), and its image takes `RPC_ORIGIN` (see
+[Image](#image)).
 
 ## Licence
 

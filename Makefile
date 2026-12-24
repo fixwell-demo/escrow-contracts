@@ -21,7 +21,8 @@ SNAPSHOT_FLAGS := --no-match-test '^(testFuzz|invariant)'
 # fresh snapshot is compared with the committed one as a whole.
 SNAPSHOT_FRESH := cache/gas-snapshot.fresh
 
-.PHONY: check fmt fmt-check build test snapshot snapshot-check smoke deploy-sepolia resume-sepolia verify-sepolia
+.PHONY: check fmt fmt-check build test snapshot snapshot-check smoke deploy-sepolia resume-sepolia verify-sepolia \
+	web-check web-e2e demo demo-down
 
 ## check: format check, build, tests, gas snapshot
 check: fmt-check build test snapshot-check
@@ -66,3 +67,29 @@ resume-sepolia:
 ## verify-sepolia: verify the source of the recorded Sepolia contracts; safe to run again
 verify-sepolia:
 	$(call run,sh script/deploy-sepolia.sh verify)
+
+# The front end in web/ runs on the local Node (22). Its ABI check and its end-to-end tests
+# read the Foundry artifacts in out/, so both targets build the contracts first.
+
+# npm writes this file at the end of an install, so it is newer than the lockfile it was
+# installed from until the lockfile changes.
+WEB_DEPS := web/node_modules/.package-lock.json
+
+$(WEB_DEPS): web/package-lock.json
+	cd web && npm ci
+
+## web-check: front end lint, typecheck, unit tests, ABI check and build
+web-check: build $(WEB_DEPS)
+	cd web && npm run check
+
+## web-e2e: front end Playwright tests on a throwaway Anvil node, at desktop and phone width
+web-e2e: build $(WEB_DEPS)
+	cd web && npx playwright install chromium && npm run test:e2e
+
+## demo: the whole demo in Docker: local chain, seeded escrows, the page at http://127.0.0.1:8080
+demo:
+	docker compose up --build
+
+## demo-down: stop the demo and remove its containers and volumes
+demo-down:
+	docker compose down -v

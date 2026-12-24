@@ -1,0 +1,50 @@
+# Runs the published front-end image on the server, behind the shared reverse proxy.
+# The proxy adds TLS, Strict-Transport-Security, the no-index header, its security headers
+# and the rate limit, without being listed here. The image sends the page's
+# Content-Security-Policy itself.
+#
+# Not deployed yet: see deploy/README.md.
+name: escrow-contracts
+
+services:
+  # On the proxy's network a service name is visible to every project, so it carries the
+  # project's name.
+  escrow-contracts-web:
+    image: ghcr.io/fixwell-demo/escrow-contracts-web:${IMAGE_TAG:?set IMAGE_TAG to the commit SHA of the image, or to latest}
+    environment:
+      # Goes into the page's Content-Security-Policy (connect-src). The container refuses to
+      # start unless it is a bare http(s) origin.
+      RPC_ORIGIN: ${RPC_ORIGIN:?set RPC_ORIGIN in /opt/fixwell/escrow-contracts/.env to the origin of rpcUrl in config.json}
+    user: "101:101"
+    read_only: true
+    tmpfs:
+      # The only place the container writes: the rendered nginx site and nginx's own files.
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    mem_limit: 64m
+    restart: unless-stopped
+    networks:
+      - edge
+    volumes:
+      # The deployment the page shows. Not a secret: the browser fetches it.
+      - type: bind
+        source: /opt/fixwell/escrow-contracts/config.json
+        target: /config/config.json
+        read_only: true
+        bind:
+          # A missing file stops the start. Docker would otherwise make a directory there.
+          create_host_path: false
+    # The health check is the image's own: it fetches /config.json.
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.escrow-contracts-web.rule=Host(`chain.fixwelldemo.com`)
+      - traefik.http.routers.escrow-contracts-web.entrypoints=websecure
+      - traefik.http.routers.escrow-contracts-web.tls=true
+      - traefik.http.services.escrow-contracts-web.loadbalancer.server.port=8080
+
+networks:
+  edge:
+    external: true

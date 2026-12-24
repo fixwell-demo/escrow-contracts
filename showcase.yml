@@ -30,6 +30,6 @@ entries:
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: web/
+    tests: web/e2e/
     runs:

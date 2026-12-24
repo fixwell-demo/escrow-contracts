@@ -31,3 +31,6 @@ broadcast/**/*.recovery.*
 # Node
 node_modules/
 dist/
+
+# The server's copy of the front end's config, made from deploy/config.example.json
+deploy/config.json

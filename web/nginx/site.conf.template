@@ -1,0 +1,53 @@
+# The image's template step writes this to /tmp/nginx/site.conf at start. It replaces
+# ${RPC_ORIGIN} and nothing else (NGINX_ENVSUBST_FILTER), after 05-check-rpc-origin.sh has
+# checked the value.
+server {
+    listen 8080 default_server;
+    server_name _;
+    root /srv/www;
+    autoindex off;
+
+    # On every response, error responses included (`always`), and in every location below
+    # next to the location's own Cache-Control (`merge`).
+    add_header_inherit merge;
+    # The page reads the chain from one JSON-RPC endpoint. A wallet extension talks to its own
+    # endpoint outside the page, so no other origin is needed.
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ${RPC_ORIGIN}; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" always;
+    add_header X-Robots-Tag "noindex, nofollow, noarchive" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()" always;
+    # The page opens no window it needs to keep a reference to: the only connector is the
+    # wallet extension injected into the page.
+    add_header Cross-Origin-Opener-Policy "same-origin" always;
+    # No Strict-Transport-Security here: this server speaks plain HTTP. The proxy in front
+    # terminates TLS and sets that header.
+
+    # The deployment the page shows. Mounted at run time; the image holds the committed
+    # not-deployed file.
+    location = /config.json {
+        alias /config/config.json;
+        add_header Cache-Control "no-store" always;
+    }
+
+    # Vite names these files by a hash of their content.
+    location ^~ /assets/ {
+        try_files $uri =404;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+    }
+    location = /assets/ {
+        return 404;
+    }
+
+    # Any other path that names a file: the file or 404, never the page in its place.
+    location ~ \.[A-Za-z0-9]+$ {
+        try_files $uri =404;
+        add_header Cache-Control "no-cache";
+    }
+
+    # Everything else is the single page.
+    location / {
+        try_files /index.html =404;
+        add_header Cache-Control "no-cache";
+    }
+}
