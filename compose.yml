@@ -1,0 +1,89 @@
+# The whole demo on one machine: a local chain, the contracts with one escrow in each state,
+# and the page.
+#
+#   docker compose up --build      # then open http://127.0.0.1:8080
+#   docker compose down -v
+#
+# Nothing is kept. The chain lives in the node's memory, so stopping and starting the stack
+# gives a new chain, deployed and seeded again: that is the demo's reset. For the same
+# reason no service restarts by itself: a node that came back alone would be empty.
+#
+# Local chain only (id 31337). The accounts are Anvil's public development accounts.
+# DEMO_WEB_PORT and DEMO_RPC_PORT move the two published ports when 8080 or 8545 is taken.
+name: fixwell-escrow-demo
+
+services:
+  chain:
+    image: ghcr.io/foundry-rs/foundry:v1.11.0
+    # The image's entrypoint is `sh -c`.
+    entrypoint: ["anvil"]
+    command: ["--host", "0.0.0.0", "--port", "8545", "--chain-id", "31337"]
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "127.0.0.1:${DEMO_RPC_PORT:-8545}:8545"
+    healthcheck:
+      test: ["CMD", "cast", "chain-id", "--rpc-url", "http://127.0.0.1:8545"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
+
+  # One-shot: deploys, seeds and writes the page's config.json. See script/local-demo.sh.
+  setup:
+    image: ghcr.io/foundry-rs/foundry:v1.11.0
+    depends_on:
+      chain:
+        condition: service_healthy
+    entrypoint: ["sh", "/repo/script/local-demo.sh"]
+    environment:
+      DEMO_NODE_URL: http://chain:8545
+      DEMO_PUBLIC_RPC_URL: http://127.0.0.1:${DEMO_RPC_PORT:-8545}
+      DEMO_CONFIG_OUT: /config/config.json
+      HOME: /foundry-home
+    # Root only to write into the two new volumes, which belong to root. It holds no
+    # capability, and the sources are mounted read-only: the script works on a copy under
+    # /tmp, so nothing is written in the working tree.
+    user: "0:0"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./foundry.toml:/repo/foundry.toml:ro
+      - ./src:/repo/src:ro
+      - ./script:/repo/script:ro
+      - ./lib:/repo/lib:ro
+      - web-config:/config
+      # Keeps the downloaded Solidity compiler until `down -v`.
+      - foundry-home:/foundry-home
+
+  web:
+    build:
+      context: web
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+    environment:
+      # Goes into the page's Content-Security-Policy (connect-src).
+      RPC_ORIGIN: http://127.0.0.1:${DEMO_RPC_PORT:-8545}
+    user: "101:101"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "127.0.0.1:${DEMO_WEB_PORT:-8080}:8080"
+    volumes:
+      - web-config:/config:ro
+
+volumes:
+  web-config:
+  foundry-home:

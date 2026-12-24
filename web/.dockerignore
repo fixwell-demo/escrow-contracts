@@ -1,0 +1,16 @@
+# Only what `npm ci` and `npm run build` read, and what the image serves.
+*
+!package.json
+!package-lock.json
+!index.html
+!tsconfig.base.json
+!tsconfig.app.json
+!tsconfig.node.json
+!vite.config.ts
+# The build's typecheck covers these too.
+!vitest.config.ts
+!playwright.config.ts
+!e2e/
+!src/
+!public/
+!nginx/
