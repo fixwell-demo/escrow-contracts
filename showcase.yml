@@ -6,16 +6,16 @@ entries:
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: src/JobEscrow.sol
+    tests: test/JobEscrow.t.sol
     runs:
   - skill: foundry-testing
     title: Foundry unit, fuzz and invariant tests
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: test/
+    tests: test/invariant/JobEscrow.invariant.t.sol
     runs:
   - skill: testnet-deploy-verify
     title: Scripted testnet deployment with verified source
