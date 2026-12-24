@@ -45,3 +45,30 @@ jobs:
 
       - name: Test
         run: forge test -vvv
+
+      - name: Check the gas snapshot
+        run: make snapshot-check
+
+  slither:
+    name: Static analysis (Slither)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: v1.11.0
+
+      - name: Install Slither
+        run: pipx install slither-analyzer==0.11.6
+
+      # Fails on findings of medium severity or higher in src/.
+      - name: Run Slither
+        run: slither . --config-file slither.config.json --fail-medium
