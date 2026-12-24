@@ -4,6 +4,17 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+  # The base images of web/Dockerfile.
+  - package-ecosystem: docker
+    directory: /web
+    schedule:
+      interval: weekly
   # The submodules under lib/ are not listed: Dependabot moves a submodule to the tip
   # of its default branch, which for the libraries here is unreleased code. They stay
   # pinned to release tags and are bumped by hand.
+  # The Foundry image in compose.yml is not listed either: its version is the one in the
+  # Makefile, the workflow and web/e2e/anvil.ts, and they move together.
