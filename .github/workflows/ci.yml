@@ -45,3 +45,37 @@ jobs:
 
       - name: Test
         run: forge test -vvv
+
+      - name: Check the gas snapshot
+        run: make snapshot-check
+
+  slither:
+    name: Static analysis (Slither)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: v1.11.0
+
+      - name: Install Slither
+        run: |
+          python3 -m venv "$RUNNER_TEMP/slither"
+          "$RUNNER_TEMP/slither/bin/pip" install --quiet -r .github/slither-requirements.txt
+
+      # Fails on findings of medium severity or higher in src/.
+      # Slither does not trace calls made through OpenZeppelin's Address and SafeERC20
+      # (inline assembly), so it reports no reentrancy for this contract either way:
+      # the reentrancy tests are what cover that.
+      - name: Run Slither
+        run: |
+          "$RUNNER_TEMP/slither/bin/slither" --version
+          "$RUNNER_TEMP/slither/bin/slither" . --config-file slither.config.json --fail-medium
