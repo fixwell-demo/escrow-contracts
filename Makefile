@@ -7,8 +7,10 @@ run = $(1)
 else
 # The image's entrypoint is `sh -c`, so the command is passed as one string.
 # The named volume keeps the downloaded compiler between runs.
-# A second argument, when given, is extra options for `docker run`.
-run = docker run --rm $(2) -v "$(CURDIR)":/work -w /work \
+# --init: without it the shell is PID 1, which ignores Ctrl-C and `docker stop`. With it the
+# signal goes to that shell alone, which waits for the command it is running, so the init
+# process is told to signal the whole group, as a terminal does.
+run = docker run --rm --init -e TINI_KILL_PROCESS_GROUP=1 -v "$(CURDIR)":/work -w /work \
 	-v fixwell-foundry-home:/home/foundry \
 	-e FOUNDRY_PROFILE $(FOUNDRY_IMAGE) "$(1)"
 endif
@@ -19,7 +21,7 @@ SNAPSHOT_FLAGS := --no-match-test '^(testFuzz|invariant)'
 # fresh snapshot is compared with the committed one as a whole.
 SNAPSHOT_FRESH := cache/gas-snapshot.fresh
 
-.PHONY: check fmt fmt-check build test snapshot snapshot-check smoke deploy-sepolia
+.PHONY: check fmt fmt-check build test snapshot snapshot-check smoke deploy-sepolia resume-sepolia verify-sepolia
 
 ## check: format check, build, tests, gas snapshot
 check: fmt-check build test snapshot-check
@@ -45,12 +47,22 @@ snapshot-check:
 	$(call run,mkdir -p cache && forge snapshot $(SNAPSHOT_FLAGS) --snap $(SNAPSHOT_FRESH) && diff -u .gas-snapshot $(SNAPSHOT_FRESH))
 
 ## smoke: deploy to a local Anvil node and walk the release, dispute and refund paths
+# exec: the script is then the process that Docker waits for, so on Ctrl-C the container
+# stays up until the script has stopped Anvil and removed its files.
 smoke:
-	$(call run,sh script/smoke-anvil.sh)
+	$(call run,exec sh script/smoke-anvil.sh)
 
-## deploy-sepolia: deploy to the Sepolia testnet and verify the source; needs a filled-in .env
-# With Docker the variables go in with --env-file, so no secret is on a command line. A local
-# Foundry gets them from the script, which reads .env the same way.
+# The Sepolia targets need a filled-in .env. The script reads it itself, the same way with
+# a local Foundry and in Docker, so no secret is on a command line.
+
+## deploy-sepolia: deploy to the Sepolia testnet, record the addresses, verify the source
 deploy-sepolia:
-	@test -f .env || { echo "deploy-sepolia: .env is missing: copy .env.example to .env and fill it in" >&2; exit 1; }
-	$(call run,sh script/deploy-sepolia.sh,--env-file .env)
+	$(call run,sh script/deploy-sepolia.sh deploy)
+
+## resume-sepolia: finish an interrupted Sepolia broadcast, then record and verify
+resume-sepolia:
+	$(call run,sh script/deploy-sepolia.sh resume)
+
+## verify-sepolia: verify the source of the recorded Sepolia contracts; safe to run again
+verify-sepolia:
+	$(call run,sh script/deploy-sepolia.sh verify)

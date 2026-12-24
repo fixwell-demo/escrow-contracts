@@ -1,16 +1,22 @@
 #!/bin/sh
-# End-to-end smoke test on a local Anvil node. Deploys with script/Deploy.s.sol, then walks
-# the release, dispute and refund paths with cast and checks every result on-chain.
+# End-to-end smoke test on a local Anvil node. Deploys and records with script/Deploy.s.sol,
+# checks the record against the chain, then walks the release, dispute and refund paths with
+# cast and checks every result on-chain.
 #
 # Needs forge, cast and anvil on the PATH, and nothing else: no secrets, no network beyond
 # localhost. Run it from the repository root, or with `make smoke`.
 #
-# It overwrites deployments/31337.json and removes it at the end, because the chain that
-# file describes stops with the script.
+# It removes what is kept for chain 31337 (deployments/31337.json and Forge's broadcast files)
+# when it starts and when it exits, because the chain those files describe stops with the
+# script.
 set -eu
 
 ETH=0x0000000000000000000000000000000000000000
 DEPLOYMENT=deployments/31337.json
+BROADCAST_DIR=broadcast/Deploy.s.sol/31337
+# Forge's notes on a broadcast that did not finish. With those of an interrupted run left in
+# place, Forge refuses to broadcast to the next node.
+RECOVERY_DIR=cache/Deploy.s.sol/31337
 
 ETH_AMOUNT=1000000000000000000 # 1 ETH
 TOKEN_MINT=1000000000          # 1,000 fUSD (six decimals)
@@ -31,6 +37,11 @@ anvil_pid=
 deployed=
 tmp=$(mktemp -d)
 
+forget_local_chain() {
+    rm -rf "$BROADCAST_DIR" "$RECOVERY_DIR"
+    rm -f "$DEPLOYMENT"
+}
+
 cleanup() {
     status=$?
     trap - EXIT
@@ -39,7 +50,7 @@ cleanup() {
         wait "$anvil_pid" 2>/dev/null || true
     fi
     rm -rf "$tmp"
-    [ -z "$deployed" ] || rm -f "$DEPLOYMENT"
+    [ -z "$deployed" ] || forget_local_chain
     [ "$status" -eq 0 ] || echo "SMOKE FAILED (exit $status)" >&2
     exit "$status"
 }
@@ -130,32 +141,120 @@ customer=$(account 1)
 contractor=$(account 2)
 arbiter=$(account 3)
 stranger=$(account 4)
-[ -n "$stranger" ] || fail "the node returned fewer than five accounts"
+# Sends the deployments and is given no role.
+deployer=$(account 5)
+[ -n "$deployer" ] || fail "the node returned fewer than six accounts"
 
-# ----------------------------------------------------------------------- deploy
+# forge_script [args...]: script/Deploy.s.sol against the local node, output in $tmp/forge.log.
+# The key is set to empty on purpose: Forge also reads .env, and the smoke test must use the
+# node's account even when a real key is configured there.
+forge_script() {
+    ESCROW_ADMIN=$admin ESCROW_ARBITER=$arbiter DEPLOYER_PRIVATE_KEY='' \
+        forge script script/Deploy.s.sol:Deploy --rpc-url "$rpc" "$@" >"$tmp/forge.log" 2>&1
+}
+
+# forge_failed <what>: stop, showing what Forge printed.
+forge_failed() {
+    cat "$tmp/forge.log" >&2
+    fail "$1"
+}
+
+deployer_nonce() {
+    cast nonce --rpc-url "$rpc" "$deployer"
+}
+
+# ---------------------------------------------------------------------- dry run
 
 deployed=1
-rm -f "$DEPLOYMENT"
-# The key is set to empty on purpose: Forge also reads .env, and the smoke test must use
-# the node's account even when a real key is configured there.
-if ! ESCROW_ADMIN=$admin ESCROW_ARBITER=$arbiter DEPLOYER_PRIVATE_KEY='' \
-    forge script script/Deploy.s.sol:Deploy --rpc-url "$rpc" --broadcast --unlocked --sender "$admin" \
-    >"$tmp/deploy.log" 2>&1; then
-    cat "$tmp/deploy.log" >&2
-    fail "the deploy script failed"
-fi
-[ -f "$DEPLOYMENT" ] || fail "the deploy script did not write $DEPLOYMENT"
+forget_local_chain
 
-# json_address <key>: an address from the deployment record (the image has no jq).
+forge_script --unlocked --sender "$deployer" || forge_failed "the dry run of the deploy script failed"
+assert_eq "deployer's nonce after a dry run" "$(deployer_nonce)" 0
+[ ! -e "$DEPLOYMENT" ] || fail "a dry run wrote $DEPLOYMENT"
+
+# Nothing was broadcast, so there is nothing to record.
+if forge_script --sig 'record()'; then
+    forge_failed "the record step succeeded after a dry run"
+fi
+grep -q 'BroadcastNotFound' "$tmp/forge.log" ||
+    forge_failed "the record step failed after a dry run, but not with BroadcastNotFound"
+[ ! -e "$DEPLOYMENT" ] || fail "a record step that failed wrote $DEPLOYMENT"
+echo "ok  dry run: nothing sent and nothing recorded (BroadcastNotFound)"
+
+# ------------------------------------------------------------------ chain guard
+
+# The node reports the mainnet id for a moment. The script must stop before it sends anything,
+# also when Forge is told an allowed id, which is what block.chainid then holds.
+cast rpc --rpc-url "$rpc" anvil_setChainId 1 >/dev/null
+if forge_script --broadcast --unlocked --sender "$deployer"; then
+    forge_failed "the deploy script broadcast to chain id 1"
+fi
+grep -q 'ChainNotAllowed(1)' "$tmp/forge.log" ||
+    forge_failed "the deploy script failed on chain id 1, but not with ChainNotAllowed(1)"
+if forge_script --broadcast --unlocked --sender "$deployer" --chain 31337; then
+    forge_failed "the deploy script broadcast to chain id 1 when told it was 31337"
+fi
+grep -q 'NodeIsAnotherChain(1, 31337' "$tmp/forge.log" ||
+    forge_failed "the deploy script failed on a node of another chain, but not with NodeIsAnotherChain"
+cast rpc --rpc-url "$rpc" anvil_setChainId 31337 >/dev/null
+assert_eq "chain id of the local node, set back" "$(cast chain-id --rpc-url "$rpc")" 31337
+assert_eq "deployer's nonce after the refused broadcasts" "$(deployer_nonce)" 0
+echo "ok  negative: the deploy script refuses chain id 1 (ChainNotAllowed, NodeIsAnotherChain)"
+
+# ------------------------------------------------------------ deploy and record
+
+# A few empty blocks first, so that the block of the deployment is not simply the first one.
+cast rpc --rpc-url "$rpc" anvil_mine 3 >/dev/null
+block_before=$(cast block-number --rpc-url "$rpc")
+
+forge_script --broadcast --unlocked --sender "$deployer" || forge_failed "the deploy script failed"
+[ ! -e "$DEPLOYMENT" ] || fail "the deploy step wrote $DEPLOYMENT: only the record step may"
+forge_script --sig 'record()' || forge_failed "the record step failed"
+[ -f "$DEPLOYMENT" ] || fail "the record step did not write $DEPLOYMENT"
+
+# json_address <key>, json_number <key>: a value from the deployment record (the image has no jq).
 json_address() {
     sed -n 's/.*"'"$1"'": *"\(0x[0-9a-fA-F]\{40\}\)".*/\1/p' "$DEPLOYMENT"
 }
+json_number() {
+    sed -n 's/.*"'"$1"'": *\([0-9][0-9]*\).*/\1/p' "$DEPLOYMENT"
+}
+# The node lists its accounts in lower case and the record is checksummed.
+checksum() {
+    cast to-check-sum-address "$1"
+}
+has_role() {
+    call "$escrow" 'hasRole(bytes32,address)(bool)' "$1" "$2"
+}
+
 token=$(json_address token)
 escrow=$(json_address escrow)
 [ -n "$token" ] || fail "no token address in $DEPLOYMENT"
 [ -n "$escrow" ] || fail "no escrow address in $DEPLOYMENT"
+
+# The record against the chain: both contracts exist, from the recorded block on.
+assert_eq "chainId in the record" "$(json_number chainId)" 31337
+assert_eq "admin in the record" "$(json_address admin)" "$(checksum "$admin")"
+assert_eq "arbiter in the record" "$(json_address arbiter)" "$(checksum "$arbiter")"
+assert_eq "deployer in the record" "$(json_address deployer)" "$(checksum "$deployer")"
+assert_eq "blockNumber in the record" "$(json_number blockNumber)" "$((block_before + 1))"
+assert_eq "token code before the recorded block" \
+    "$(cast code --rpc-url "$rpc" --block "$block_before" "$token")" 0x
+[ "$(cast code --rpc-url "$rpc" --block "$((block_before + 1))" "$token")" != 0x ] ||
+    fail "the token has no code in the recorded block"
+[ "$(cast code --rpc-url "$rpc" "$escrow")" != 0x ] || fail "the recorded escrow has no code"
 assert_eq "token recorded on the escrow" "$(call "$escrow" 'token()(address)')" "$token"
-echo "ok  deploy: token $token, escrow $escrow (anvil on port $port)"
+
+# Roles: the admin and the arbiter hold one each, and the account that deployed holds none.
+admin_role=$(call "$escrow" 'DEFAULT_ADMIN_ROLE()(bytes32)')
+arbiter_role=$(call "$escrow" 'ARBITER_ROLE()(bytes32)')
+assert_eq "admin holds DEFAULT_ADMIN_ROLE" "$(has_role "$admin_role" "$admin")" true
+assert_eq "admin holds ARBITER_ROLE" "$(has_role "$arbiter_role" "$admin")" false
+assert_eq "arbiter holds ARBITER_ROLE" "$(has_role "$arbiter_role" "$arbiter")" true
+assert_eq "arbiter holds DEFAULT_ADMIN_ROLE" "$(has_role "$admin_role" "$arbiter")" false
+assert_eq "deployer holds DEFAULT_ADMIN_ROLE" "$(has_role "$admin_role" "$deployer")" false
+assert_eq "deployer holds ARBITER_ROLE" "$(has_role "$arbiter_role" "$deployer")" false
+echo "ok  deploy: token $token, escrow $escrow, recorded from block $((block_before + 1)) (anvil on port $port)"
 
 job_id=$(cast keccak 'fixwell-job-1042')
 eth_start=$(eth_balance "$escrow")
