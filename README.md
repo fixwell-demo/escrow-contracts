@@ -13,7 +13,7 @@ and all data is made up.
 
 - **Solidity** escrow `JobEscrow`: a customer deposit is held for a job and released to the contractor when the job is confirmed, refunded after a deadline, or split by an arbiter after a dispute. Accepts ETH and one ERC-20 token.
 - **Foundry** unit, fuzz, reentrancy and invariant tests
-- Deployed and verified on a public **testnet** (planned)
+- Scripted deployment with a local end-to-end smoke test. The testnet deployment and its verified source are planned
 - A small front end to walk through deposit → confirm → release (planned)
 
 ## Demonstrated features
@@ -95,6 +95,10 @@ Known limitations:
 | `test/JobEscrow.fuzz.t.sol` | fuzz | Amounts, deadlines, token and ETH settlement, and callers for each move | 17 |
 | `test/JobEscrow.reentrancy.t.sol` | reentrancy | Re-entry from a recipient or a hostile token into `create`, `withdraw` and the other moves | 16 |
 | `test/invariant/JobEscrow.invariant.t.sol` | invariant | Nine invariants over random sequences of moves (one campaign) | 1 campaign |
+| `test/Deploy.t.sol` | unit | Deploy script wiring and roles, and the `deployments/<chainId>.json` record | 9 |
+
+`make smoke` is an end-to-end check outside `forge test`. It deploys to a local Anvil
+node and walks the paths listed under [Deploying](#deploying).
 
 The invariants checked are:
 
@@ -118,6 +122,55 @@ one reverts. The reentrancy tests use attacker contracts in `test/mocks/`:
 `ReentrantParty` calls back into the escrow when it receives ETH, and `ReentrantToken`
 calls back from inside `transferFrom` and `transfer`.
 
+## Deploying
+
+### Local node
+
+`make smoke` deploys to a local Anvil node with `script/Deploy.s.sol`, then walks three
+paths with `cast` and checks each result on-chain:
+
+- ETH escrow: created, confirmed, released and withdrawn. A stranger's confirm is refused
+  with `NotCustomer`.
+- Token escrow: disputed, resolved 60/40 and withdrawn by both parties.
+- ETH escrow: refunded after its deadline and withdrawn.
+
+It prints `SMOKE OK` when every check passes. It uses Anvil's unlocked accounts, so no
+key is involved. It writes `deployments/31337.json` and removes it when it exits. CI runs
+it on every pull request and on pushes to `main`.
+
+### Sepolia testnet
+
+1. Copy `.env.example` to `.env`.
+2. Fill in `RPC_URL`, `ETHERSCAN_API_KEY` and `DEPLOYER_PRIVATE_KEY`. Optionally fill in
+   `ESCROW_ADMIN` and `ESCROW_ARBITER`.
+3. Run `make deploy-sepolia`.
+
+Use a throwaway key that only ever holds testnet ETH.
+
+| Variable | Required | Meaning |
+|---|---|---|
+| `DEPLOYER_PRIVATE_KEY` | yes | 0x-prefixed private key of the account that sends the deployment transactions. A secret |
+| `RPC_URL` | yes | JSON-RPC URL of a Sepolia node, read through the `sepolia` alias in `foundry.toml`. Treat it as a secret, since provider URLs usually carry a key |
+| `ETHERSCAN_API_KEY` | yes | Etherscan API key, used to verify the source of both contracts. A secret |
+| `ESCROW_ADMIN` | no | Address that receives `DEFAULT_ADMIN_ROLE` on the escrow. Defaults to the deployer |
+| `ESCROW_ARBITER` | no | Address that receives `ARBITER_ROLE` on the escrow. Defaults to the deployer |
+
+An empty value counts as unset. The Makefile target refuses to run with an empty
+`RPC_URL`, `ETHERSCAN_API_KEY` or `DEPLOYER_PRIVATE_KEY`.
+
+Before it sends anything, the target checks that `.env` exists, that the three required
+values are set, and that `DEPLOYER_PRIVATE_KEY` is 0x-prefixed hex. It then asks the node
+for its chain id and stops unless that is 11155111 (Sepolia). The values are read from
+`.env` and not passed on a command line.
+
+The deployment is recorded in `deployments/11155111.json` with these fields: `chainId`,
+`token`, `escrow`, `admin`, `arbiter`, `deployer` and `blockNumber`. The file is meant to be
+committed. It is written before the transactions are sent, so if the broadcast then fails,
+it can name contracts that were never created.
+
+Status: the contracts are not deployed to Sepolia yet, and Etherscan verification has not
+been run. The deploy target has only been run against local nodes.
+
 ## Running it locally
 
 Clone with the library submodules:
@@ -128,8 +181,8 @@ git clone --recurse-submodules https://github.com/fixwell-demo/escrow-contracts.
 
 In an existing clone, run `git submodule update --init` instead.
 
-One command runs the same steps as CI's first job (format check, build, tests, gas
-snapshot check):
+One command runs the format check, build, tests and gas snapshot check. CI's first job
+runs these steps and then the smoke test, which `make check` does not include:
 
 ```sh
 make check
@@ -146,6 +199,7 @@ Other targets:
 - `make test`: run the Foundry tests (`forge test -vvv`)
 - `make snapshot`: rewrite `.gas-snapshot` after an intended gas change
 - `make snapshot-check`: fail if `.gas-snapshot` differs from the current gas use
+- `make smoke`: deploy to a local Anvil node and walk the escrow paths (see [Deploying](#deploying))
 
 The gas snapshot covers unit tests only, because fuzz and invariant gas varies with the
 random inputs. Slither runs in CI only; there is no local target for it. Its
@@ -179,14 +233,20 @@ Libraries are git submodules under `lib/`, and the remappings are set in `foundr
 - `src/FixwellTestToken.sol`: `FixwellTestToken` (fUSD), a valueless 6-decimal ERC-20 that anyone can mint, up to 10,000 fUSD per call. The escrow accepts it as its one token.
 - `test/`: Foundry tests (`*.t.sol`), with `test/utils/` for the shared base and `test/mocks/` for the test doubles
 - `test/invariant/`: the invariant campaign and its handler
+- `script/`:
+  - `Deploy.s.sol`: the deployment script, which deploys the token and the escrow and records them
+  - `deploy-sepolia.sh`: the Sepolia target, with its checks and source verification
+  - `smoke-anvil.sh`: the end-to-end smoke test on a local Anvil node
+- `deployments/`: one JSON record per deployed chain, named by chain id. `31337.json` (local) is gitignored
 - `lib/`: pinned dependencies (git submodules)
 - `.gas-snapshot`: the expected gas of the unit tests, checked by `make snapshot-check`
 - `slither.config.json`: Slither settings, which exclude `lib/` and `test/`
-- `.github/workflows/ci.yml`: CI, with two jobs on every pull request and on pushes to `main`: format check, build, tests and gas snapshot check; and Slither static analysis, which fails on findings of medium severity or higher in `src/`
+- `.github/workflows/ci.yml`: CI, with two jobs on every pull request and on pushes to `main`: format check, build, tests, gas snapshot check and the smoke test on a local Anvil node; and Slither static analysis, which fails on findings of medium severity or higher in `src/`
 
 ## Configuration
 
-Settings come from environment variables. Copy `.env.example` to `.env` and fill it
+Settings come from environment variables. The deployment variables are listed in the
+table under [Sepolia testnet](#sepolia-testnet). Copy `.env.example` to `.env` and fill it
 in. No secret is stored in this repository.
 
 ## Licence
