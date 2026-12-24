@@ -10,6 +10,8 @@ remappings = [
     "@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/",
     "forge-std/=lib/forge-std/src/",
 ]
+# The deploy script records addresses in deployments/<chainId>.json; nothing else is writable.
+fs_permissions = [{ access = "read-write", path = "./deployments" }]
 
 [profile.default.fuzz]
 runs = 512
@@ -25,3 +27,7 @@ runs = 2048
 [profile.ci.invariant]
 runs = 256
 depth = 128
+
+# RPC_URL comes from .env. It is only looked up when the alias is used (`--rpc-url sepolia`).
+[rpc_endpoints]
+sepolia = "${RPC_URL}"
