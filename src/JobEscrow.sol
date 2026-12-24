@@ -41,6 +41,10 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 ///   is no timeout on a dispute. The holder of `DEFAULT_ADMIN_ROLE` appoints the arbiters.
 /// - A customer who never confirms can refund from the deadline on, so a contractor who has
 ///   done the work and is not confirmed must open a dispute before the deadline.
+/// - A Confirmed escrow can only leave that state through `release`, called by the
+///   contractor. If the contractor address cannot make that call (a mistyped address, or a
+///   contract without that ability), the deposit stays locked: there is no dispute, timeout
+///   or arbiter path out of Confirmed.
 /// - ETH forced into the contract (it has no `receive`, but a self-destruct or a block
 ///   reward can still credit it) and tokens transferred to it directly belong to no ledger
 ///   and cannot be taken out.
@@ -124,7 +128,7 @@ contract JobEscrow is AccessControl, ReentrancyGuardTransient {
     /// @param amount The amount credited.
     event EscrowReleased(uint256 indexed id, address indexed contractor, uint256 amount);
 
-    /// @notice The customer took back an unconfirmed escrow after its deadline.
+    /// @notice The customer took back an unconfirmed escrow, from its deadline on.
     /// @param id The escrow's id.
     /// @param customer The account credited.
     /// @param amount The amount credited.

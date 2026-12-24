@@ -78,6 +78,9 @@ Known limitations:
   is no timeout on a dispute. The holder of `DEFAULT_ADMIN_ROLE` appoints the arbiters.
 - A customer who never confirms can refund from the deadline on, so a contractor who has
   done the work and is not confirmed must open a dispute before the deadline.
+- A confirmed escrow can only be released by its contractor. If that address cannot
+  make the call (a mistyped address, or a contract that has no way to), the deposit
+  stays locked: there is no dispute, timeout or arbiter path out of Confirmed.
 - ETH forced into the contract (it has no `receive`, but a self-destruct or a block
   reward can still credit it) and tokens transferred to it directly belong to no ledger
   and cannot be taken out.
@@ -91,7 +94,7 @@ Known limitations:
 | `test/JobEscrow.t.sol` | unit | Each transition, its guards and reverts, ledger credits, withdrawals | 80 |
 | `test/JobEscrow.fuzz.t.sol` | fuzz | Amounts, deadlines, token and ETH settlement, and callers for each move | 17 |
 | `test/JobEscrow.reentrancy.t.sol` | reentrancy | Re-entry from a recipient or a hostile token into `create`, `withdraw` and the other moves | 16 |
-| `test/invariant/JobEscrow.invariant.t.sol` | invariant | Seven invariants over random sequences of moves (one campaign) | 1 campaign |
+| `test/invariant/JobEscrow.invariant.t.sol` | invariant | Nine invariants over random sequences of moves (one campaign) | 1 campaign |
 
 The invariants checked are:
 
@@ -100,11 +103,18 @@ The invariants checked are:
 - Each asset held equals total deposits minus total withdrawals.
 - Escrow ids run from 1 to `escrowCount` with no gaps, and ids outside that range do not exist.
 - The creation fields (customer, contractor, asset, amount, deadline, job id) never change.
-- A released, refunded or resolved escrow never moves to another final state.
-- The arbiter, the handler, the escrow contract and the token itself never hold a credit.
+- An escrow the handler has settled still reads as that same final state.
+- The arbiter, a stranger, the handler, the escrow contract and the token itself never hold a credit.
+- Each actor's credit in each asset equals what the handler's own record of releases,
+  refunds and resolved shares adds up to since that actor's last withdrawal.
+- Every probed move or withdrawal succeeded if the rules allow it and reverted if they
+  do not.
 
-The handler in `test/invariant/JobEscrowHandler.sol` makes only valid calls, and the
-campaign fails on any revert. The reentrancy tests use attacker contracts in `test/mocks/`:
+The handler in `test/invariant/JobEscrowHandler.sol` keeps its own record of every
+escrow and credit. Its normal actions make only valid calls, and the campaign fails if
+one of them reverts. Its probe actions try any move on any id from any caller, including
+the arbiter and a stranger, and the campaign fails if an illegal move succeeds or a legal
+one reverts. The reentrancy tests use attacker contracts in `test/mocks/`:
 `ReentrantParty` calls back into the escrow when it receives ETH, and `ReentrantToken`
 calls back from inside `transferFrom` and `transfer`.
 
@@ -138,7 +148,12 @@ Other targets:
 - `make snapshot-check`: fail if `.gas-snapshot` differs from the current gas use
 
 The gas snapshot covers unit tests only, because fuzz and invariant gas varies with the
-random inputs. Slither runs in CI only; there is no local target for it.
+random inputs. Slither runs in CI only; there is no local target for it. Its
+dependencies are pinned in `.github/slither-requirements.txt`.
+
+Slither does not trace calls made through OpenZeppelin's `Address` and `SafeERC20`
+helpers, which use inline assembly, so it cannot report reentrancy in this contract.
+The reentrancy tests cover that, not the static analysis.
 
 The Makefile uses a local Foundry install if `forge` is on the PATH. Otherwise it runs
 the pinned Foundry Docker image, so only Docker is needed.

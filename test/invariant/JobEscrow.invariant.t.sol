@@ -5,7 +5,8 @@ import {JobEscrow} from "../../src/JobEscrow.sol";
 import {JobEscrowBase} from "../utils/JobEscrowBase.sol";
 import {JobEscrowHandler} from "./JobEscrowHandler.sol";
 
-/// @dev Stateful fuzzing. The handler only makes valid calls, so any revert is a failure.
+/// @dev Stateful fuzzing. The handler's ordinary actions only make valid calls and its probes
+/// catch the reverts they provoke, so any handler call that reverts is a failure.
 /// forge-config: default.invariant.fail-on-revert = true
 /// forge-config: ci.invariant.fail-on-revert = true
 contract JobEscrowInvariantTest is JobEscrowBase {
@@ -15,7 +16,7 @@ contract JobEscrowInvariantTest is JobEscrowBase {
         super.setUp();
         handler = new JobEscrowHandler(escrow, token, arbiter);
 
-        bytes4[] memory selectors = new bytes4[](10);
+        bytes4[] memory selectors = new bytes4[](17);
         selectors[0] = JobEscrowHandler.createEth.selector;
         selectors[1] = JobEscrowHandler.createToken.selector;
         selectors[2] = JobEscrowHandler.confirm.selector;
@@ -26,6 +27,15 @@ contract JobEscrowInvariantTest is JobEscrowBase {
         selectors[7] = JobEscrowHandler.withdrawEth.selector;
         selectors[8] = JobEscrowHandler.withdrawToken.selector;
         selectors[9] = JobEscrowHandler.warp.selector;
+        selectors[10] = JobEscrowHandler.probe.selector;
+        selectors[11] = JobEscrowHandler.probeParty.selector;
+        selectors[12] = JobEscrowHandler.probeWithdraw.selector;
+        // A selector listed again is drawn more often: a run needs more probes than one in
+        // thirteen calls to reach illegal moves from every state.
+        selectors[13] = JobEscrowHandler.probe.selector;
+        selectors[14] = JobEscrowHandler.probe.selector;
+        selectors[15] = JobEscrowHandler.probeParty.selector;
+        selectors[16] = JobEscrowHandler.probeParty.selector;
 
         targetContract(address(handler));
         targetSelector(FuzzSelector({addr: address(handler), selectors: selectors}));
@@ -99,21 +109,53 @@ contract JobEscrowInvariantTest is JobEscrowBase {
         }
     }
 
-    /// @notice A settled escrow cannot be reopened or settled a second way.
+    /// @notice An escrow the handler has settled still reads as that same final state.
     function invariant_FinalStatesAreFinal() public view {
         uint256 count = handler.createdCount();
         for (uint256 id = 1; id <= count; id++) {
-            JobEscrow.State seen = handler.record(id).finalState;
-            if (seen != JobEscrow.State.None) _assertState(id, seen);
+            JobEscrow.State settled = handler.record(id).state;
+            bool isFinal = settled == JobEscrow.State.Released || settled == JobEscrow.State.Refunded
+                || settled == JobEscrow.State.Resolved;
+            if (isFinal) _assertState(id, settled);
         }
     }
 
-    /// @notice Only a party to an escrow is ever credited: not the arbiter or any bystander.
+    /// @notice The arbiter, the probing stranger, the handler, the escrow and the token have no
+    /// credit in either asset.
     function invariant_NoCreditOutsideTheActors() public view {
-        address[4] memory outsiders = [arbiter, address(handler), address(escrow), address(token)];
+        address[5] memory outsiders = [arbiter, handler.stranger(), address(handler), address(escrow), address(token)];
         for (uint256 i = 0; i < outsiders.length; i++) {
             assertEq(escrow.withdrawable(outsiders[i], ETH), 0, "ETH credit");
             assertEq(escrow.withdrawable(outsiders[i], address(token)), 0, "token credit");
         }
+    }
+
+    /// @notice Each actor's credit in each asset is what its releases, refunds and resolved
+    /// shares add up to since its last withdrawal.
+    function invariant_CreditsMatchTheRecord() public view {
+        address[] memory actors = handler.actors();
+        for (uint256 i = 0; i < actors.length; i++) {
+            address a = actors[i];
+            assertEq(escrow.withdrawable(a, ETH), handler.credit(a, ETH), "ETH credit");
+            assertEq(escrow.withdrawable(a, address(token)), handler.credit(a, address(token)), "token credit");
+        }
+    }
+
+    /// @notice Every probed move or withdrawal succeeded if the rules allow it and reverted if
+    /// they do not.
+    function invariant_ProbesMatchTheRecord() public {
+        if (handler.mismatchCount() == 0) return;
+        JobEscrowHandler.Mismatch memory m = handler.firstMismatch();
+        fail(
+            string.concat(
+                m.succeeded ? "illegal move succeeded: " : "legal move reverted: ",
+                "id ",
+                vm.toString(m.id),
+                ", move ",
+                vm.toString(uint256(m.move)),
+                ", caller ",
+                vm.toString(m.caller)
+            )
+        );
     }
 }

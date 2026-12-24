@@ -14,6 +14,9 @@ endif
 
 # Fuzz and invariant tests are left out of the snapshot: their gas varies with the random inputs.
 SNAPSHOT_FLAGS := --no-match-test '^(testFuzz|invariant)'
+# `forge snapshot --check` passes with a line left over from a test that no longer exists, so a
+# fresh snapshot is compared with the committed one as a whole.
+SNAPSHOT_FRESH := cache/gas-snapshot.fresh
 
 .PHONY: check fmt fmt-check build test snapshot snapshot-check
 
@@ -36,5 +39,6 @@ test:
 snapshot:
 	$(call run,forge snapshot $(SNAPSHOT_FLAGS))
 
+## snapshot-check: fail on any difference from .gas-snapshot
 snapshot-check:
-	$(call run,forge snapshot $(SNAPSHOT_FLAGS) --check)
+	$(call run,mkdir -p cache && forge snapshot $(SNAPSHOT_FLAGS) --snap $(SNAPSHOT_FRESH) && diff -u .gas-snapshot $(SNAPSHOT_FRESH))
