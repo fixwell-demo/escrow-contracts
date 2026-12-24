@@ -13,7 +13,7 @@ and all data is made up.
 
 - **Solidity** escrow `JobEscrow`: a customer deposit is held for a job and released to the contractor when the job is confirmed, refunded after a deadline, or split by an arbiter after a dispute. Accepts ETH and one ERC-20 token.
 - **Foundry** unit, fuzz, reentrancy and invariant tests
-- Deployed and verified on a public **testnet** (planned)
+- Scripted deployment with a local end-to-end smoke test. The testnet deployment and its verified source are planned
 - A small front end to walk through deposit → confirm → release (planned)
 
 ## Demonstrated features
@@ -95,6 +95,10 @@ Known limitations:
 | `test/JobEscrow.fuzz.t.sol` | fuzz | Amounts, deadlines, token and ETH settlement, and callers for each move | 17 |
 | `test/JobEscrow.reentrancy.t.sol` | reentrancy | Re-entry from a recipient or a hostile token into `create`, `withdraw` and the other moves | 16 |
 | `test/invariant/JobEscrow.invariant.t.sol` | invariant | Nine invariants over random sequences of moves (one campaign) | 1 campaign |
+| `test/Deploy.t.sol` | unit and fuzz | Deploy script wiring and roles, the chain allow-list, and the `deployments/<chainId>.json` record with its failure cases | 28 |
+
+`make smoke` is an end-to-end check outside `forge test`. It deploys to a local Anvil
+node and walks the paths listed under [Deploying](#deploying).
 
 The invariants checked are:
 
@@ -118,6 +122,113 @@ one reverts. The reentrancy tests use attacker contracts in `test/mocks/`:
 `ReentrantParty` calls back into the escrow when it receives ETH, and `ReentrantToken`
 calls back from inside `transferFrom` and `transfer`.
 
+## Deploying
+
+`script/Deploy.s.sol` has two entry points. `run()` sends the two deployments and writes no
+file. `record()` runs afterwards: it reads the receipts Forge saved, checks them on the chain
+and writes `deployments/<chainId>.json`. Both revert unless the chain is Sepolia (11155111)
+or a local Anvil node (31337). They go by the chain id the node itself reports, so setting
+`FOUNDRY_CHAIN_ID` or passing `--chain` does not get past the check.
+
+### Local node
+
+`make smoke` starts a local Anvil node and checks the deployment end to end:
+
+- A dry run (no `--broadcast`) sends nothing, and the record step then fails with
+  `BroadcastNotFound` and writes nothing.
+- While the node reports chain id 1, the script refuses to broadcast (`ChainNotAllowed`), also
+  when Forge is told the chain is 31337 (`NodeIsAnotherChain`).
+- After the real deployment, the record matches the chain: both addresses have code from the
+  recorded block on, the escrow holds the token, the admin and the arbiter hold one role each,
+  and the deploying account holds none.
+
+It then walks three paths with `cast` and checks each result on-chain:
+
+- ETH escrow: created, confirmed, released and withdrawn. A stranger's confirm is refused
+  with `NotCustomer`.
+- Token escrow: disputed, resolved 60/40 and withdrawn by both parties.
+- ETH escrow: refunded after its deadline and withdrawn.
+
+It prints `SMOKE OK` when every check passes. It uses Anvil's unlocked accounts, so no
+key is involved. It removes `deployments/31337.json` and Forge's broadcast files for chain
+31337 when it starts and when it exits. CI runs it on every pull request and on pushes to
+`main`.
+
+### Sepolia testnet
+
+1. Copy `.env.example` to `.env`.
+2. Fill in `RPC_URL`, `ETHERSCAN_API_KEY` and `DEPLOYER_PRIVATE_KEY`. Optionally fill in
+   `ESCROW_ADMIN` and `ESCROW_ARBITER`.
+3. Run `make deploy-sepolia`.
+4. Commit `deployments/11155111.json` and `broadcast/Deploy.s.sol/11155111/run-latest.json`.
+
+Use a throwaway key that only ever holds testnet ETH.
+
+| Variable | Required | Meaning |
+|---|---|---|
+| `DEPLOYER_PRIVATE_KEY` | to deploy | 0x-prefixed private key of the account that sends the deployment transactions. A secret |
+| `RPC_URL` | to deploy | JSON-RPC URL of a Sepolia node, read through the `sepolia` alias in `foundry.toml`. Treat it as a secret, since provider URLs usually carry a key |
+| `ETHERSCAN_API_KEY` | yes | Etherscan API key, used to verify the source of both contracts. A secret |
+| `ESCROW_ADMIN` | no | Address that receives `DEFAULT_ADMIN_ROLE` on the escrow. Defaults to the deployer |
+| `ESCROW_ARBITER` | no | Address that receives `ARBITER_ROLE` on the escrow. Defaults to the deployer |
+
+The targets take these five values from `.env` and from nowhere else: a variable set in the
+shell is not used, and other lines in `.env` are ignored. Each line is read literally as
+`NAME=value`. A quoted value, an `export` prefix, blanks around the name or the value, or
+Windows line endings stop the target with a message that names the variable and never shows
+its value. An empty value counts as unset. No value is passed on a command line.
+
+There are three targets:
+
+| Target | What it does |
+|---|---|
+| `make deploy-sepolia` | Sends the two deployments, writes the record, verifies the source |
+| `make resume-sepolia` | Finishes a broadcast that was interrupted (`forge script --resume`), then writes the record and verifies the source |
+| `make verify-sepolia` | Verifies the source of the recorded contracts on Etherscan. Sends no transaction and can be run again |
+
+`make deploy-sepolia` runs these steps and stops at the first that fails:
+
+1. It checks that `.env` exists, that `RPC_URL`, `DEPLOYER_PRIVATE_KEY` and
+   `ETHERSCAN_API_KEY` are set, and that the key is 0x-prefixed. The Etherscan key is only
+   used in the last step, and is asked for here so that a deployment does not start when its
+   verification cannot follow.
+2. It refuses to run if `deployments/11155111.json` exists (already deployed), or if
+   `broadcast/Deploy.s.sol/11155111/run-latest.json` exists without it (an earlier broadcast
+   is not recorded). Deploying a new pair takes deleting both files on purpose.
+3. It asks the node for its chain id and stops unless that is 11155111 (Sepolia). The id is
+   a constant of the script, which nothing in `.env` or in the shell changes.
+4. It sends the two deployments (`forge script --broadcast`).
+5. It writes the record (`record()`, see below).
+6. It verifies both contracts (`forge verify-contract`) with the recorded addresses and the
+   escrow's constructor arguments.
+
+The record, `deployments/11155111.json`, has these fields: `chainId`, `token`, `escrow`,
+`admin`, `arbiter`, `deployer` and `blockNumber`. It is written only after the broadcast, from
+the receipts in Forge's broadcast file and not from the simulation. Before writing it,
+`record()` checks on the chain that both addresses have code, that the escrow holds this
+token, and that the admin and the arbiter hold their roles. `blockNumber` is the block the
+token was created in, the first of the two, so it is the block to start reading events from.
+If the broadcast file is missing, a receipt is missing or a check fails, it writes nothing.
+
+What to do when a step fails:
+
+- The broadcast stops part way (the node drops out, the account runs out of test ETH):
+  nothing is recorded, and `make deploy-sepolia` refuses to run again. Run
+  `make resume-sepolia`. It sends what was not sent, then records and verifies. It is also the
+  target to run when the broadcast finished and only the record step failed.
+- Only the verification fails: the target prints `deployed and recorded` and exits with an
+  error. Both contracts are live and the record is right. Run `make verify-sepolia` until it
+  passes. It needs `ETHERSCAN_API_KEY` only.
+
+From `broadcast/`, only `run-latest.json` of a public testnet is committed. It holds the
+transactions and receipts of the deployment, and neither the key nor the RPC URL (Forge
+keeps the URL in `cache/`, which is ignored). The timestamped copy of each run, the recovery
+lock files, dry runs and everything for chain 31337 are gitignored.
+
+Status: the contracts are not deployed to Sepolia yet, and Etherscan verification has not
+been run. The three targets have only been run against local Anvil nodes that report
+Sepolia's chain id, where the verification step cannot reach Etherscan.
+
 ## Running it locally
 
 Clone with the library submodules:
@@ -128,8 +239,8 @@ git clone --recurse-submodules https://github.com/fixwell-demo/escrow-contracts.
 
 In an existing clone, run `git submodule update --init` instead.
 
-One command runs the same steps as CI's first job (format check, build, tests, gas
-snapshot check):
+One command runs the format check, build, tests and gas snapshot check. CI's first job
+runs these steps and then the smoke test, which `make check` does not include:
 
 ```sh
 make check
@@ -146,6 +257,7 @@ Other targets:
 - `make test`: run the Foundry tests (`forge test -vvv`)
 - `make snapshot`: rewrite `.gas-snapshot` after an intended gas change
 - `make snapshot-check`: fail if `.gas-snapshot` differs from the current gas use
+- `make smoke`: deploy to a local Anvil node and walk the escrow paths (see [Deploying](#deploying))
 
 The gas snapshot covers unit tests only, because fuzz and invariant gas varies with the
 random inputs. Slither runs in CI only; there is no local target for it. Its
@@ -179,14 +291,20 @@ Libraries are git submodules under `lib/`, and the remappings are set in `foundr
 - `src/FixwellTestToken.sol`: `FixwellTestToken` (fUSD), a valueless 6-decimal ERC-20 that anyone can mint, up to 10,000 fUSD per call. The escrow accepts it as its one token.
 - `test/`: Foundry tests (`*.t.sol`), with `test/utils/` for the shared base and `test/mocks/` for the test doubles
 - `test/invariant/`: the invariant campaign and its handler
+- `script/`:
+  - `Deploy.s.sol`: the deployment script. `run()` deploys the token and the escrow, and `record()` writes the record from the mined receipts
+  - `deploy-sepolia.sh`: the Sepolia targets (deploy, resume, verify), with their checks
+  - `smoke-anvil.sh`: the end-to-end smoke test on a local Anvil node
+- `deployments/`: one JSON record per deployed chain, named by chain id. `31337.json` (local) is gitignored
 - `lib/`: pinned dependencies (git submodules)
 - `.gas-snapshot`: the expected gas of the unit tests, checked by `make snapshot-check`
 - `slither.config.json`: Slither settings, which exclude `lib/` and `test/`
-- `.github/workflows/ci.yml`: CI, with two jobs on every pull request and on pushes to `main`: format check, build, tests and gas snapshot check; and Slither static analysis, which fails on findings of medium severity or higher in `src/`
+- `.github/workflows/ci.yml`: CI, with two jobs on every pull request and on pushes to `main`: format check, build, tests, gas snapshot check and the smoke test on a local Anvil node; and Slither static analysis, which fails on findings of medium severity or higher in `src/`
 
 ## Configuration
 
-Settings come from environment variables. Copy `.env.example` to `.env` and fill it
+Settings come from environment variables. The deployment variables are listed in the
+table under [Sepolia testnet](#sepolia-testnet). Copy `.env.example` to `.env` and fill it
 in. No secret is stored in this repository.
 
 ## Licence

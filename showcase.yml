@@ -22,8 +22,8 @@ entries:
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: script/Deploy.s.sol
+    tests: test/Deploy.t.sol
     runs:
   - skill: web3-frontend
     title: Front end that reads and writes the contract from a wallet

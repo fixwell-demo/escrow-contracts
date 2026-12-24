@@ -10,6 +10,14 @@ remappings = [
     "@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/",
     "forge-std/=lib/forge-std/src/",
 ]
+# The deploy script reads the receipts Forge saved in broadcast/ and records addresses in
+# deployments/<chainId>.json. Its tests work in a scratch directory under cache/ so that they
+# never touch either. Nothing else is readable or writable.
+fs_permissions = [
+    { access = "read-write", path = "./deployments" },
+    { access = "read", path = "./broadcast" },
+    { access = "read-write", path = "./cache/deploy-test" },
+]
 
 [profile.default.fuzz]
 runs = 512
@@ -25,3 +33,7 @@ runs = 2048
 [profile.ci.invariant]
 runs = 256
 depth = 128
+
+# RPC_URL comes from .env. It is only looked up when the alias is used (`--rpc-url sepolia`).
+[rpc_endpoints]
+sepolia = "${RPC_URL}"

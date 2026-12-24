@@ -49,6 +49,9 @@ jobs:
       - name: Check the gas snapshot
         run: make snapshot-check
 
+      - name: Smoke test on a local Anvil node
+        run: make smoke
+
   slither:
     name: Static analysis (Slither)
     runs-on: ubuntu-latest
