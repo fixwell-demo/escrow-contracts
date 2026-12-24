@@ -1,0 +1,35 @@
+# Read by the hub: one entry per feature this project demonstrates.
+project: escrow-contracts
+entries:
+  - skill: solidity-escrow
+    title: Escrow smart contract in Solidity with roles and dispute path
+    status: planned
+    url:
+    try:
+    source:
+    tests:
+    runs:
+  - skill: foundry-testing
+    title: Foundry unit, fuzz and invariant tests
+    status: planned
+    url:
+    try:
+    source:
+    tests:
+    runs:
+  - skill: testnet-deploy-verify
+    title: Scripted testnet deployment with verified source
+    status: planned
+    url:
+    try:
+    source:
+    tests:
+    runs:
+  - skill: web3-frontend
+    title: Front end that reads and writes the contract from a wallet
+    status: planned
+    url:
+    try:
+    source:
+    tests:
+    runs:
