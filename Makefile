@@ -22,7 +22,7 @@ SNAPSHOT_FLAGS := --no-match-test '^(testFuzz|invariant)'
 SNAPSHOT_FRESH := cache/gas-snapshot.fresh
 
 .PHONY: check fmt fmt-check build test snapshot snapshot-check smoke deploy-sepolia resume-sepolia verify-sepolia \
-	web-check web-e2e demo demo-down
+	web-check web-e2e demo demo-down deploy-check
 
 ## check: format check, build, tests, gas snapshot
 check: fmt-check build test snapshot-check
@@ -93,3 +93,14 @@ demo:
 ## demo-down: stop the demo and remove its containers and volumes
 demo-down:
 	docker compose down -v
+
+# The policy is the server's own deploy script, fetched from the infra repository: it is
+# what refuses a file at deploy time. Needs curl, bash, jq and Docker Compose 5 or later.
+DEPLOY_CHECKER_URL := https://raw.githubusercontent.com/fixwell-demo/infra/main/ansible/roles/deploy/files/fixwell-deploy
+DEPLOY_CHECKER     := cache/fixwell-deploy
+
+## deploy-check: check deploy/compose.yml against the server's policy, as a deploy would
+deploy-check:
+	mkdir -p cache
+	curl --fail --silent --show-error --location --output $(DEPLOY_CHECKER) $(DEPLOY_CHECKER_URL)
+	bash $(DEPLOY_CHECKER) --check escrow-contracts chain.fixwelldemo.com < deploy/compose.yml

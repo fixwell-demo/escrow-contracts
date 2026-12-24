@@ -1,7 +1,7 @@
 {
   "chainId": 11155111,
   "chainName": "Sepolia",
-  "rpcUrl": "https://rpc.example.org",
+  "rpcUrl": "https://rpc.example.test",
   "escrow": null,
   "token": null,
   "deployBlock": 0,

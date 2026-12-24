@@ -14,7 +14,7 @@ and all data is made up.
 - **Solidity** escrow `JobEscrow`: a customer deposit is held for a job and released to the contractor when the job is confirmed, refunded after a deadline, or split by an arbiter after a dispute. Accepts ETH and one ERC-20 token.
 - **Foundry** unit, fuzz, reentrancy and invariant tests
 - Scripted deployment with a local end-to-end smoke test. The testnet deployment and its verified source are planned
-- A web front end in `web/` (Vite, TypeScript, React, wagmi, viem). Without a wallet it lists the escrows and their history. With a browser wallet it walks through deposit, confirm, release and withdraw, plus refund, dispute and the arbiter's split. `make demo` runs it against a local chain. It is not deployed to a public address yet
+- A web front end in `web/` (Vite, TypeScript, React, wagmi, viem). Without a wallet it lists the escrows and their history. With a browser wallet it walks through deposit, confirm, release and withdraw, plus refund, dispute and the arbiter's split. `make demo` runs it against a local chain, and CI is set up to deploy it to `chain.fixwelldemo.com` (see [Server](#server))
 
 ## Demonstrated features
 
@@ -252,7 +252,7 @@ error and retry state. Form fields have labels and linked hints, focus moves aft
 action, and full addresses can be reached and copied from the keyboard.
 
 Testing so far is against local Anvil nodes with an injected test wallet. A real wallet
-extension and Sepolia have not been tested, and the page is not deployed anywhere yet.
+extension and Sepolia have not been tested.
 
 ### Runtime configuration
 
@@ -269,6 +269,9 @@ The page fetches `/config.json` when it starts, so one build serves any network.
 
 The committed `web/public/config.json` has no addresses. With it, or with a missing or
 invalid file, the page shows a "not connected to a deployment yet" screen.
+
+The image writes this file when it starts, from environment variables or from a file in a
+volume (see [Image](#image)).
 
 ### Local demo
 
@@ -319,6 +322,7 @@ account's transaction history in the wallet, which still remembers the old nonce
 | Where | Kind | What it covers | Count |
 |---|---|---|---|
 | `web/src/lib/*.test.ts` | unit (Vitest) | Config parsing, amounts, deadlines, job references, the arbiter's split, error messages, history, transaction state and which actions an account may take | 394 in 9 files |
+| `web/nginx/runtime-config.test.ts` | unit (Vitest) | The image's start script, run with the local `sh`: the `config.json` it builds from environment variables is accepted by the page's own parser, and each invalid value is refused without being shown | 63 |
 | `web/e2e/config.spec.ts` | end-to-end (Playwright) | The not-connected screen for the committed, a missing and an unreadable `config.json` | 3 |
 | `web/e2e/flows.spec.ts` | end-to-end (Playwright) | Deposit to withdrawal in ETH, a disputed fUSD escrow split by an arbiter, a refund only at the deadline, a wallet on another network, a declined wallet prompt and a declined network switch, adding an unknown network, an unreadable receipt keeping the action locked, a mined revert naming its reason, a fast browser clock not lengthening the deadline, unreadable account values not shown as answers, invalid input | 12 |
 | `web/e2e/read-only.spec.ts` | end-to-end (Playwright) | The list and a history without a wallet, the history when it cannot be read, an old history read in bounded ranges, the list when chain time cannot be read, loading more pages and keeping what is loaded when that fails, copying a full address from the keyboard | 6 |
@@ -345,12 +349,43 @@ with the Foundry artifacts, and the end-to-end harness deploys from them.
 Foundry. The container runs as uid 101, listens on 8080, has a health check, and works on
 a read-only root file system with a tmpfs on `/tmp`.
 
-- `/config.json` is the file at `/config/config.json`, served with `Cache-Control: no-store`.
-  The image holds the committed not-deployed file. Mount another one there to point the
-  page at a deployment.
+- `/config.json` is written when the container starts and served with
+  `Cache-Control: no-store`.
 - Files under `/assets/` are named by a hash of their content and are cached as immutable
   for a year. The page itself is `no-cache`.
 - An unknown path returns the page. A missing file returns 404. Directories are not listed.
+
+The deployment the page shows comes from environment variables, read once at start by
+`web/nginx/05-runtime-config.sh`:
+
+| Variable | Required | Value |
+|---|---|---|
+| `CHAIN_ID` | with any other variable below | `11155111` (Sepolia) or `31337` (local Anvil) |
+| `RPC_URL` | with `CHAIN_ID` | http or https URL of the JSON-RPC endpoint the page reads from: a host, an optional port and an optional path. No credentials, query or fragment. It is public |
+| `ESCROW_ADDRESS`, `TOKEN_ADDRESS` | both or neither | `0x` and 40 hexadecimal digits, not the zero address. Neither gives `null` for both, which the page shows as not deployed yet |
+| `DEPLOY_BLOCK` | no, default `0` | Whole number, at most 15 digits, no leading zero |
+| `CHAIN_NAME` | no, default `Sepolia` or `Anvil (local)` | Letters, digits and `. _ -`, at most 32 characters |
+| `EXPLORER_URL` | no, default `https://sepolia.etherscan.io` on Sepolia and none on the local chain | http or https URL under the same rules as `RPC_URL` |
+| `RPC_ORIGIN` | no | The origin the page may connect to, with no path: `https://rpc.example.org`. Defaults to the origin of `RPC_URL`. With both set, they must be the same |
+
+- With none of them set, `RPC_ORIGIN` aside, `/config.json` is a copy of `/config/config.json`.
+  The image holds the committed not-deployed file there, so the page shows its
+  "not connected to a deployment yet" screen. A volume mounted at `/config` puts another
+  file in its place, which is how the local demo configures the page, together with
+  `RPC_ORIGIN`.
+- With any of those set, `/config.json` is built from them. The addresses are written in
+  lower case, which the page accepts: the script cannot verify the checksum that mixed
+  case carries, and the page refuses an address whose checksum is wrong.
+- An empty variable counts as unset, so a line `NAME=` in an environment file is ignored.
+- Every value is checked against a short list of characters before it is used. A quote,
+  a backslash, a blank, a line break, a semicolon, `$`, `{` or `}` is refused, so a value
+  cannot add a directive to the policy or to the nginx configuration, or a member to the
+  JSON. An invalid value, or an inconsistent set, stops the container with a log line that
+  names the variable and does not show its value.
+
+`RPC_URL` reaches every visitor's browser. It must be an endpoint that needs no key, or
+one whose key the provider restricts to the page's origin. It is not the `RPC_URL` of the
+repository's `.env`, which is used for deploying the contracts and usually carries a key.
 
 Every response, error responses included, carries these headers:
 
@@ -363,30 +398,45 @@ Every response, error responses included, carries these headers:
 | `Permissions-Policy` | `camera=(), microphone=(), geolocation=(), payment=()` |
 | `Cross-Origin-Opener-Policy` | `same-origin` |
 
-The RPC origin comes from the `RPC_ORIGIN` environment variable and must be the origin of
-`rpcUrl` in `config.json`. The container refuses to start, with a log line that names the
-variable, unless the value is a bare http or https origin: no path, no credentials, no
-blank and no semicolon, so a value cannot add directives to the policy.
-`Strict-Transport-Security` is left to the proxy that terminates TLS.
+The RPC origin in `connect-src` is `RPC_ORIGIN`, or the origin of `RPC_URL`. With neither
+set, `connect-src` is `'self'` alone. `Strict-Transport-Security` is left to the proxy
+that terminates TLS.
 
 ```sh
-docker build -t escrow-contracts-web web
-sh web/scripts/smoke-image.sh escrow-contracts-web
+docker build -t escrow-contracts web
+sh web/scripts/smoke-image.sh escrow-contracts
 ```
 
-The smoke script runs the image read-only and without capabilities, checks the status
-codes, the cache rules and the headers above, and checks that 14 values of `RPC_ORIGIN`
-that are not a bare origin stop the container. It prints `IMAGE SMOKE OK`.
+The smoke script needs Docker, curl and jq. It runs the image read-only and without
+capabilities and checks:
+
+- with an empty environment, the status codes, the cache rules, the headers above, the
+  not-deployed `config.json` and a `connect-src` of `'self'` alone
+- with a mounted `config.json` and `RPC_ORIGIN`, that file and that origin
+- with the variables in `web/nginx/testdata/*.env`, the `config.json` built from them
+  against the `*.json` next to each, and the origin of `RPC_URL` in `connect-src`
+- that 47 invalid, inconsistent or injected values stop the start without appearing in
+  the output, and that the image carries no Traefik label
+
+It prints `IMAGE SMOKE OK`. `web/nginx/runtime-config.test.ts` runs the same start script
+on the same files outside the image and gives each result to the page's parser
+(`web/src/lib/config.ts`), so the files the smoke script compares with are ones the page
+accepts.
 
 ### Server
 
-`deploy/compose.yml` runs the published image
-(`ghcr.io/fixwell-demo/escrow-contracts-web`) behind a reverse proxy for
-`chain.fixwelldemo.com`, with the same hardening, `config.json` mounted read-only and the
-RPC origin from an environment file on the server. `deploy/README.md` has the steps.
+`deploy/compose.yml` runs the published image (`ghcr.io/fixwell-demo/escrow-contracts`)
+on the Fixwell server behind its reverse proxy, for `chain.fixwelldemo.com`, with the
+same hardening and a memory limit. It follows the server's contract for projects
+([`docs/deploying-a-project.md`](https://github.com/fixwell-demo/infra/blob/main/docs/deploying-a-project.md)
+in the infra repository): no published port and no bind mount, so the deployment
+variables come from an environment file on the server. `make deploy-check` checks the
+file against the server's policy.
 
-Status: not deployed. No server runs this page yet, and there is no Sepolia deployment
-for it to show.
+CI's `deploy` job deploys every commit on `main` and then checks the live page with
+`deploy/check-live.sh`. With no variable set on the server the page shows its
+not-connected screen. There is no Sepolia deployment for it to show yet.
+`deploy/README.md` has the variables, how a deploy happens and how to check one.
 
 ## Running it locally
 
@@ -421,6 +471,7 @@ Other targets:
 - `make web-e2e`: front end Playwright tests (needs Node 22)
 - `make demo`: the whole demo in Docker (see [Local demo](#local-demo))
 - `make demo-down`: stop the demo and remove its containers and volumes
+- `make deploy-check`: check `deploy/compose.yml` against the server's policy (needs curl, bash, jq and Docker Compose 5 or later; downloads the server's deploy script from the infra repository)
 
 `make check` does not include the front-end targets.
 
@@ -484,16 +535,20 @@ digest.
   - `src/`: the page. `src/lib/` holds the rules with their unit tests, `src/abi/` the ABI modules generated from the Foundry artifacts
   - `e2e/`: the Playwright tests and their harness
   - `public/config.json`: the committed not-deployed configuration
-  - `Dockerfile`, `nginx/`: the image, its nginx configuration and the check of `RPC_ORIGIN`
+  - `Dockerfile`, `nginx/`: the image, its nginx configuration, the start script that turns the environment into `config.json` and the policy, and that script's test with its fixtures in `nginx/testdata/`
   - `scripts/`: `generate-abi.mjs` and `smoke-image.sh`
 - `compose.yml`: the local demo (chain, setup, web)
-- `deploy/`: the server's Compose file, an example `config.json` for Sepolia and the steps. Not deployed
-- `.github/workflows/ci.yml`: CI. Three jobs run on every pull request and on pushes to `main`:
-  - format check, build, tests, gas snapshot check and the smoke test on a local Anvil node
-  - Slither static analysis, which fails on findings of medium severity or higher in `src/`
-  - the front end: lint, typecheck, unit tests, ABI check, build, `npm audit`, the Playwright tests, then the image build and its smoke test
+- `deploy/`: the server's Compose file, the names of the variables for the server's `.env`, the check of the live page and the steps
+- `.github/workflows/ci.yml`: CI, five jobs. Three run on every pull request and on pushes to `main`:
+  - `check`: format check, build, tests, gas snapshot check and the smoke test on a local Anvil node
+  - `slither`: Slither static analysis, which fails on findings of medium severity or higher in `src/`
+  - `web`: the front end: lint, typecheck, unit tests, ABI check, build, `npm audit`, the Playwright tests, then the image build, its smoke test and a check that Compose can read `deploy/compose.yml`
 
-  A fourth job runs on pushes to `main` only, after the other three pass: it builds the image, runs the smoke test on it and pushes it to `ghcr.io/fixwell-demo/escrow-contracts-web`, tagged with the commit SHA and `latest`
+  Two more run on `main` only, on a push or a manual run, after those three pass:
+  - `build`: builds the image, runs the smoke test on it and pushes it to `ghcr.io/fixwell-demo/escrow-contracts`, tagged with the commit SHA and `latest`
+  - `deploy`: sends `deploy/compose.yml` and the commit SHA to the server over SSH with a key that can do only that, then checks the live page with `deploy/check-live.sh`
+
+  A newer run cancels an older one on a pull request or a branch, never on `main`
 - `.github/dependabot.yml`: weekly updates for the GitHub Actions, the npm packages in `web/` and the base images of `web/Dockerfile`
 
 ## Configuration
@@ -503,8 +558,9 @@ table under [Sepolia testnet](#sepolia-testnet). Copy `.env.example` to `.env` a
 in. No secret is stored in this repository.
 
 The front end has no secrets. It reads `config.json` at run time (see
-[Runtime configuration](#runtime-configuration)), and its image takes `RPC_ORIGIN` (see
-[Image](#image)).
+[Runtime configuration](#runtime-configuration)), and its image builds that file from
+environment variables (see [Image](#image)). `deploy/.env.example` lists the ones the
+server's `.env` takes.
 
 ## Licence
 

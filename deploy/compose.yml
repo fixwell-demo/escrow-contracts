@@ -1,49 +1,45 @@
-# Runs the published front-end image on the server, behind the shared reverse proxy.
+# Runs the published image on the Fixwell server as the project `escrow-contracts`, for
+# chain.fixwelldemo.com. The server's side of it is docs/deploying-a-project.md in
+# github.com/fixwell-demo/infra. The deploy job in .github/workflows/ci.yml sends this
+# file to the server, which checks it against its policy before it installs it.
+#
 # The proxy adds TLS, Strict-Transport-Security, the no-index header, its security headers
 # and the rate limit, without being listed here. The image sends the page's
 # Content-Security-Policy itself.
 #
-# Not deployed yet: see deploy/README.md.
-name: escrow-contracts
-
+# See deploy/README.md.
 services:
-  # On the proxy's network a service name is visible to every project, so it carries the
-  # project's name.
-  escrow-contracts-web:
-    image: ghcr.io/fixwell-demo/escrow-contracts-web:${IMAGE_TAG:?set IMAGE_TAG to the commit SHA of the image, or to latest}
-    environment:
-      # Goes into the page's Content-Security-Policy (connect-src). The container refuses to
-      # start unless it is a bare http(s) origin.
-      RPC_ORIGIN: ${RPC_ORIGIN:?set RPC_ORIGIN in /opt/fixwell/escrow-contracts/.env to the origin of rpcUrl in config.json}
-    user: "101:101"
-    read_only: true
-    tmpfs:
-      # The only place the container writes: the rendered nginx site and nginx's own files.
-      - /tmp
-    cap_drop:
-      - ALL
-    security_opt:
-      - "no-new-privileges:true"
-    mem_limit: 64m
+  # On the proxy's network a service name is visible to every project, so it is the
+  # project's name. The router and the service in the labels carry it too.
+  escrow-contracts:
+    # The deploy sets IMAGE_TAG to the commit SHA.
+    image: ghcr.io/fixwell-demo/escrow-contracts:${IMAGE_TAG:?}
     restart: unless-stopped
-    networks:
-      - edge
-    volumes:
-      # The deployment the page shows. Not a secret: the browser fetches it.
-      - type: bind
-        source: /opt/fixwell/escrow-contracts/config.json
-        target: /config/config.json
-        read_only: true
-        bind:
-          # A missing file stops the start. Docker would otherwise make a directory there.
-          create_host_path: false
-    # The health check is the image's own: it fetches /config.json.
+    # /opt/fixwell/escrow-contracts/.env on the server: the deployment the page shows
+    # (deploy/.env.example). Empty, the page says that it is not connected to one.
+    env_file: .env
+    networks: [edge]
+    read_only: true
+    user: "101:101"
+    tmpfs:
+      # The only place the container writes: the nginx site and config.json made at start,
+      # and nginx's own files.
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    healthcheck:
+      # The page's own config.json, so nginx is up and the start script wrote the file.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/config.json"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
     labels:
       - traefik.enable=true
-      - traefik.http.routers.escrow-contracts-web.rule=Host(`chain.fixwelldemo.com`)
-      - traefik.http.routers.escrow-contracts-web.entrypoints=websecure
-      - traefik.http.routers.escrow-contracts-web.tls=true
-      - traefik.http.services.escrow-contracts-web.loadbalancer.server.port=8080
+      - traefik.http.routers.escrow-contracts.rule=Host(`chain.fixwelldemo.com`)
+      - traefik.http.routers.escrow-contracts.entrypoints=websecure
+      - traefik.http.routers.escrow-contracts.tls=true
+      - traefik.http.services.escrow-contracts.loadbalancer.server.port=8080
 
 networks:
   edge:

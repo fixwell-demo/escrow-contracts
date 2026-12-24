@@ -6,7 +6,7 @@ refund, dispute and the arbiter's split. Testnet only. Fixwell is a fictional co
 and all data is made up.
 
 Tested only against local Anvil nodes with an injected test wallet. A real wallet
-extension and Sepolia have not been tested, and the page is not deployed anywhere yet.
+extension and Sepolia have not been tested.
 
 Vite, TypeScript, React, wagmi and viem. Node 22.
 
@@ -34,7 +34,8 @@ The page fetches `/config.json` when it starts, so one build serves any network.
 `public/config.json` is committed with `escrow` and `token` set to `null`, which shows
 the "not connected to a deployment yet" screen. A missing or invalid file does the same.
 The values for a deployment are in `../deployments/<chainId>.json` (`blockNumber` there
-is `deployBlock` here).
+is `deployBlock` here). The image writes the file from environment variables when it
+starts (see [Image](#image)).
 
 ## Behaviour worth knowing
 
@@ -62,7 +63,7 @@ is `deployBlock` here).
 | `npm run preview` | Serve the build |
 | `npm run lint` | ESLint |
 | `npm run typecheck` | TypeScript 7 |
-| `npm test` | Unit tests (Vitest) for the rules in `src/lib/` |
+| `npm test` | Unit tests (Vitest) for the rules in `src/lib/`, and for the image's start script in `nginx/` (needs `sh`) |
 | `npm run test:e2e` | Build, then the Playwright tests |
 | `npm run abi` | Regenerate `src/abi/` from the Foundry artifacts in `../out` |
 | `npm run abi:check` | Fail if `src/abi/` does not match the artifacts |
@@ -103,12 +104,25 @@ connect-src 'self' <rpc origin>; frame-ancestors 'none'; base-uri 'self'; form-a
 
 ## Image
 
-`Dockerfile` builds the page and serves it with nginx (`nginx/`), which sets the header
-above with the origin from the `RPC_ORIGIN` environment variable, and serves `/config.json`
-from `/config/config.json`. The root `README.md` describes the image, and
-`scripts/smoke-image.sh` checks it:
+`Dockerfile` builds the page and serves it with nginx (`nginx/`). When the container
+starts, `nginx/05-runtime-config.sh` writes what nginx serves as `/config.json` and the
+site with the header above:
+
+- With no deployment variable set, `/config.json` is a copy of `/config/config.json`: the
+  committed not-deployed file, or one in a volume mounted there. `connect-src` is `'self'`,
+  plus `RPC_ORIGIN` when that is set.
+- With `CHAIN_ID` and `RPC_URL` set, and optionally `ESCROW_ADDRESS`, `TOKEN_ADDRESS`,
+  `DEPLOY_BLOCK`, `CHAIN_NAME` and `EXPLORER_URL`, `/config.json` is built from them and
+  `connect-src` names the origin of `RPC_URL`.
+
+A value that is invalid stops the container with a message that names the variable and
+does not show the value. The root `README.md` has the table of variables and their rules.
+
+`nginx/runtime-config.test.ts`, part of `npm test`, runs the start script with the local
+`sh` on the files in `nginx/testdata/` and gives each `config.json` it writes to
+`parseConfig`. `scripts/smoke-image.sh` checks the image itself, on the same files:
 
 ```sh
-docker build -t escrow-contracts-web .
-sh scripts/smoke-image.sh escrow-contracts-web
+docker build -t escrow-contracts .
+sh scripts/smoke-image.sh escrow-contracts
 ```
