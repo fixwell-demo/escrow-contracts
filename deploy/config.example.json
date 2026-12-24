@@ -1,9 +1,0 @@
-{
-  "chainId": 11155111,
-  "chainName": "Sepolia",
-  "rpcUrl": "https://rpc.example.org",
-  "escrow": null,
-  "token": null,
-  "deployBlock": 0,
-  "explorerUrl": "https://sepolia.etherscan.io"
-}
