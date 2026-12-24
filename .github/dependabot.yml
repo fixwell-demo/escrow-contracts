@@ -4,7 +4,6 @@ updates:
     directory: /
     schedule:
       interval: weekly
-  - package-ecosystem: gitsubmodule
-    directory: /
-    schedule:
-      interval: weekly
+  # The submodules under lib/ are not listed: Dependabot moves a submodule to the tip
+  # of its default branch, which for the libraries here is unreleased code. They stay
+  # pinned to release tags and are bumped by hand.
