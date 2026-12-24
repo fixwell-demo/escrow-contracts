@@ -1,0 +1,9 @@
+{
+  "chainId": 31337,
+  "chainName": "Anvil (local)",
+  "rpcUrl": "http://127.0.0.1:8545",
+  "escrow": null,
+  "token": null,
+  "deployBlock": 0,
+  "explorerUrl": ""
+}
