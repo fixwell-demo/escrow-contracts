@@ -19,7 +19,7 @@ COPY . .
 # config.json is served from /config (see below), not from the site root.
 RUN npm run build && rm dist/config.json
 
-FROM nginx/nginx-unprivileged:1.30.9-alpine-slim@sha256:68069c02fe0c6c463c156022a2f082488504adef547c2423e94e01e1d92646fd
+FROM nginx/nginx-unprivileged:1.30.9-alpine-slim@sha256:724b24441f3c0fd23b91bfcdb046038729a8662826745c1ef6e450fea87573c9
 
 LABEL org.opencontainers.image.title="Fixwell escrow web front end" \
       org.opencontainers.image.description="Static front end for the JobEscrow testnet demo. Fictional company, demo data." \
